@@ -174,9 +174,9 @@ onAuthStateChanged(auth,async user=>{
  }
  try{
   const snap=await getDoc(doc(db,"users",user.uid));
-  const role=snap.exists()?snap.data().role:null;
+  const role=snap.exists()?String(snap.data().role||"").trim().toLowerCase():null;
   if(!ROLE_SCREENS[role]){
-   $("loginMsg").textContent="No role assigned to this account. Contact owner.";
+   $("loginMsg").textContent="No role assigned to this account yet. Send this code to the owner: "+user.uid;
    await signOut(auth);return;
   }
   allowedScreens=ROLE_SCREENS[role];
