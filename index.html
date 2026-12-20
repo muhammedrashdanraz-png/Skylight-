@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SKY LIGHT Restaurant</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101010;color:#fff;font-family:Arial,sans-serif}
+header{background:#171717;border-bottom:2px solid #d4a52c;padding:18px;text-align:center}
+header h1{color:#e8bd4d;margin:0}
+header p{color:#aaa;margin:6px}
+button{background:#d4a52c;color:#111;border:0;padding:10px 15px;border-radius:6px;font-weight:bold;cursor:pointer;margin:4px}
+button:hover{background:#f1cf6b}
+button:disabled{opacity:.5;cursor:not-allowed}
+input,select{padding:11px;border-radius:6px;border:1px solid #555;background:#222;color:white;margin:5px;max-width:100%}
+.container{padding:15px;max-width:1200px;margin:auto}
+.panel{background:#1b1b1b;padding:15px;border:1px solid #393939;border-radius:10px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.dish{background:#202020;border:1px solid #444;border-radius:10px;overflow:hidden}
+.dish img{width:100%;height:145px;object-fit:cover;background:#333}
+.dish .info{padding:12px}
+.price{color:#e8bd4d;font-weight:bold}
+h2,h3{color:#e8bd4d}
+.hidden{display:none!important}
+.order{border:1px solid #555;border-radius:8px;padding:12px;margin:10px 0;background:#202020}
+small{color:#bbb}
+#message{padding:10px;color:#f1cf6b}
+.bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+@media(max-width:600px){.container{padding:8px}header h1{font-size:23px}button{padding:9px}}
+</style>
+</head>
+<body>
+
+<header>
+<h1>✦ SKY LIGHT ✦</h1>
+<p>Restaurant Management System</p>
+</header>
+
+<div class="container">
+
+<div id="loginBox" class="panel">
+<h2>Staff Login</h2>
+<input id="email" type="email" placeholder="Email" autocomplete="username"><br>
+<input id="password" type="password" placeholder="Password" autocomplete="current-password"><br>
+<button onclick="login()">Login</button>
+<div id="loginMsg" style="color:#f1cf6b"></div>
+</div>
+
+<div id="home" class="panel hidden">
+<div class="bar"><h2 id="welcome">Select Screen</h2><button onclick="logout()">Logout</button></div>
+<div id="screenButtons"></div>
+</div>
+
+<div id="app" class="hidden">
+<button onclick="goHome()">← Home</button>
+<h2 id="screenTitle"></h2>
+<div id="message"></div>
+
+<section id="waiter" class="hidden">
+<div class="panel">
+<h3>New Order</h3>
+<button onclick="startOrder()">➕ New Order</button>
+<div id="orderInfo"></div>
+</div>
+<div class="panel">
+<h3>Open Orders (tap Reorder to add dishes, same order number)</h3>
+<div id="openOrders"></div>
+</div>
+<div class="panel">
+<h3>Menu</h3>
+<div id="waiterMenu" class="grid"></div>
+</div>
+<div class="panel">
+<h3>Current Order</h3>
+<div id="cart"></div>
+<button id="placeBtn" onclick="placeOrder()">Place / Update Order</button>
+</div>
+</section>
+
+<section id="kitchen" class="hidden">
+<div class="panel">
+<h3>Live Kitchen Orders</h3>
+<div id="kitchenOrders"></div>
+</div>
+</section>
+
+<section id="cashier" class="hidden">
+<div class="panel">
+<h3>Menu Management</h3>
+<input id="dishName" placeholder="Dish name">
+<input id="dishPrice" type="number" placeholder="Price">
+<input id="dishImage" placeholder="Dish image URL">
+<button onclick="addDish()">Add Dish</button>
+<div id="manageMenu"></div>
+</div>
+<div class="panel">
+<h3>Billing & Orders</h3>
+<div id="cashierOrders"></div>
+</div>
+<div class="panel">
+<h3>Order History (latest 150)</h3>
+<div id="history"></div>
+</div>
+</section>
+</div>
+</div>
+
+<script type="module">
+import {initializeApp}
+from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged}
+from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+ getFirestore,collection,addDoc,doc,getDoc,getDocs,updateDoc,deleteDoc,
+ onSnapshot,runTransaction,serverTimestamp,query,orderBy,where,limit
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+const firebaseConfig={
+ apiKey:"AIzaSyDa68eN0ou0CK0SHA8_v_DGgge9nTR1s04",
+ authDomain:"sky-light-restaurant.firebaseapp.com",
+ projectId:"sky-light-restaurant"
+};
+
+const app=initializeApp(firebaseConfig);
+const db=getFirestore(app);
+const auth=getAuth(app);
+
+const ROLE_SCREENS={
+ owner:["waiter","kitchen","cashier"],
+ cashier:["cashier","waiter"],
+ waiter:["waiter"],
+ kitchen:["kitchen"]
+};
+
+let menu=[],orders=[],cart=[];
+let currentOrderId=null,currentTable="",currentScreen="",newMode=false,currentRound=1;
+let allowedScreens=[];
+let unsubs=[];
+let placing=false;
+
+const menuRef=collection(db,"menu");
+const ordersRef=collection(db,"orders");
+
+const $=id=>document.getElementById(id);
+const money=n=>"₹"+Number(n||0).toFixed(2);
+const safe=s=>String(s??"").replace(/[&<>"']/g,c=>({
+ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+}[c]));
+const msg=t=>{$("message").textContent=t;};
+
+/* ---------- AUTH ---------- */
+window.login=async function(){
+ $("loginMsg").textContent="";
+ try{
+  await signInWithEmailAndPassword(auth,$("email").value.trim(),$("password").value);
+ }catch(e){$("loginMsg").textContent="Login failed: check email/password";}
+};
+
+window.logout=function(){signOut(auth);};
+
+onAuthStateChanged(auth,async user=>{
+ unsubs.forEach(u=>u());unsubs=[];
+ if(!user){
+  $("loginBox").classList.remove("hidden");
+  $("home").classList.add("hidden");
+  $("app").classList.add("hidden");
+  $("password").value="";
+  return;
+ }
+ try{
+  let snap=await getDoc(doc(db,"users",user.uid));
+  if(!snap.exists())snap=await getDoc(doc(db,"users",String(user.email||"").toLowerCase()));
+  const role=snap.exists()?String(snap.data().role||"").trim().toLowerCase():null;
+  if(!ROLE_SCREENS[role]){
+   $("loginMsg").textContent="No role assigned to this account yet. Send this code to the owner: "+user.uid;
+   await signOut(auth);return;
+  }
+  allowedScreens=ROLE_SCREENS[role];
+  $("welcome").textContent=(snap.data().name||user.email)+" ("+role+")";
+  $("screenButtons").innerHTML=allowedScreens.map(s=>
+   `<button onclick="showScreen('${s}')">${s.charAt(0).toUpperCase()+s.slice(1)}</button>`).join("");
+  $("loginBox").classList.add("hidden");
+  $("home").classList.remove("hidden");
+  startListeners();
+  if(allowedScreens.length===1)showScreen(allowedScreens[0]);
+ }catch(e){
+  $("loginMsg").textContent="Error: "+e.message;
+  await signOut(auth);
+ }
+});
+
+function startListeners(){
+ unsubs.push(onSnapshot(menuRef,snap=>{
+  menu=snap.docs.map(d=>({id:d.id,...d.data()}));
+  renderAll();
+ },e=>msg("Menu error: "+e.message)));
+ unsubs.push(onSnapshot(query(ordersRef,orderBy("orderNumber","desc"),limit(150)),snap=>{
+  orders=snap.docs.map(d=>({id:d.id,...d.data()}));
+  renderAll();
+ },e=>msg("Orders error: "+e.message)));
+}
+
+/* ---------- NAVIGATION ---------- */
+window.showScreen=function(screen){
+ if(!allowedScreens.includes(screen))return;
+ currentScreen=screen;
+ $("home").classList.add("hidden");
+ $("app").classList.remove("hidden");
+ ["waiter","kitchen","cashier"].forEach(x=>$(x).classList.add("hidden"));
+ $(screen).classList.remove("hidden");
+ $("screenTitle").textContent=screen.charAt(0).toUpperCase()+screen.slice(1)+" Screen";
+ msg("");
+ renderAll();
+};
+
+window.goHome=function(){
+ $("app").classList.add("hidden");
+ $("home").classList.remove("hidden");
+};
+
+/* ---------- WAITER ---------- */
+function resetOrderState(){
+ cart=[];currentOrderId=null;currentTable="";newMode=false;currentRound=1;
+ $("orderInfo").textContent="";
+ renderCart();
+}
+
+function renderMenu(){
+ $("waiterMenu").innerHTML=menu.map(d=>`
+ <div class="dish">
+ <img src="${safe(d.image||"")}" alt="${safe(d.name)}" onerror="this.style.display='none'">
+ <div class="info">
+ <h3>${safe(d.name)}</h3>
+ <p class="price">${money(d.price)}</p>
+ ${d.available===false?"<small>Unavailable</small>":
+ `<button onclick="addToCart('${d.id}')">Add</button>`}
+ </div></div>`).join("");
+
+ $("manageMenu").innerHTML=menu.map(d=>`<div class="order">
+ <b>${safe(d.name)}</b> - ${money(d.price)}
+ <button onclick="toggleDish('${d.id}',${d.available===false})">${d.available===false?"Enable":"Disable"}</button>
+ <button onclick="removeDish('${d.id}')">Delete</button>
+ </div>`).join("");
+}
+
+window.startOrder=function(){
+ resetOrderState();
+ newMode=true;
+ $("orderInfo").textContent="New order (order number is given automatically)";
+ msg("");
+};
+
+window.addToCart=function(id){
+ const dish=menu.find(d=>d.id===id);
+ if(!dish||dish.available===false)return;
+ if(!newMode&&!currentOrderId)return msg("Tap New Order, or Add items on an open order");
+ const found=cart.find(x=>x.menuId===id&&(x.round||1)===currentRound);
+ if(found)found.qty++;
+ else cart.push({menuId:id,name:dish.name,price:Number(dish.price),qty:1,round:currentRound});
+ renderCart();
+};
+
+window.changeQty=function(i,delta){
+ if(!cart[i])return;
+ cart[i].qty+=delta;
+ if(cart[i].qty<=0)cart.splice(i,1);
+ renderCart();
+};
+
+function renderCart(){
+ $("cart").innerHTML=cart.map((x,i)=>`<div class="order">
+ ${currentRound>1&&(x.round||1)===currentRound?"🆕 ":""}${safe(x.name)} × ${x.qty} — ${money(x.price*x.qty)}
+ <button onclick="changeQty(${i},-1)">−</button>
+ <button onclick="changeQty(${i},1)">+</button>
+ </div>`).join("")+
+ `<h3>Total: ${money(cart.reduce((s,x)=>s+x.price*x.qty,0))}</h3>`;
+}
+
+async function nextOrderNumber(){
+ const ref=doc(db,"settings","orderCounter");
+ return await runTransaction(db,async tx=>{
+  const snap=await tx.get(ref);
+  const next=(snap.exists()?snap.data().value:0)+1;
+  tx.set(ref,{value:next});
+  return next;
+ });
+}
+
+window.placeOrder=async function(){
+ if(placing)return;
+ if(!cart.length)return msg("Add dishes first");
+ if(!newMode&&!currentOrderId)return msg("Tap New Order, or Add items on an open order");
+ placing=true;$("placeBtn").disabled=true;
+ try{
+  const total=cart.reduce((s,x)=>s+x.price*x.qty,0);
+  if(currentOrderId){
+   const ref=doc(db,"orders",currentOrderId);
+   const snap=await getDoc(ref);
+   if(!snap.exists())return msg("Order not found");
+   if(snap.data().paymentStatus==="Paid")
+    return msg("Paid order cannot be changed. Contact cashier.");
+   await updateDoc(ref,{items:cart,total,status:"Pending",lastRound:Math.max(1,...cart.map(x=>x.round||1)),updatedAt:serverTimestamp()});
+   msg("Order #"+snap.data().orderNumber+" updated");
+  }else{
+   const number=await nextOrderNumber();
+   await addDoc(ordersRef,{
+    orderNumber:number,table:"",lastRound:1,items:cart,total,
+    status:"Pending",paymentStatus:"Unpaid",paymentMethod:"",
+    createdAt:serverTimestamp()
+   });
+   msg("Order placed! Order #"+number);
+  }
+  resetOrderState();
+ }catch(e){msg("Error: "+e.message);}
+ finally{placing=false;$("placeBtn").disabled=false;}
+};
+
+window.editOrder=function(id){
+ const o=orders.find(x=>x.id===id);
+ if(!o)return msg("Order not found");
+ if(o.paymentStatus==="Paid")return msg("This order is already paid");
+ currentOrderId=id;newMode=false;
+ currentRound=Math.max(1,...(o.items||[]).map(x=>x.round||1))+1;
+ cart=(o.items||[]).map(x=>({...x}));
+ renderCart();
+ $("orderInfo").textContent="Reorder: adding to Order #"+o.orderNumber+" (same number)";
+ msg("Add dishes, then press Place / Update Order.");
+ window.scrollTo({top:0,behavior:"smooth"});
+};
+
+window.goEdit=function(id){showScreen("waiter");editOrder(id);};
+
+window.printBill=function(id){
+ const o=orders.find(x=>x.id===id);
+ if(!o)return msg("Order not found");
+ const map={};
+ (o.items||[]).forEach(x=>{
+  const k=x.menuId||x.name;
+  if(!map[k])map[k]={name:x.name,price:x.price,qty:0};
+  map[k].qty+=x.qty;
+ });
+ const rows=Object.values(map).map(x=>`<tr><td>${safe(x.name)}</td><td>${x.qty}</td><td>${money(x.price)}</td><td>${money(x.price*x.qty)}</td></tr>`).join("");
+ const d=o.createdAt&&o.createdAt.toDate?o.createdAt.toDate():new Date();
+ const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bill #${safe(o.orderNumber)}</title><style>body{font-family:Arial,sans-serif;max-width:320px;margin:auto;padding:10px;color:#000;background:#fff}h2,p{text-align:center;margin:4px 0}table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}th,td{text-align:left;padding:4px 2px;border-bottom:1px dashed #999}td:nth-child(n+2),th:nth-child(n+2){text-align:right}.t{font-size:18px;font-weight:bold;text-align:right;margin-top:8px}</style></head><body><h2>SKY LIGHT</h2><p>Restaurant</p><p><b>Order #${safe(o.orderNumber)}</b></p><p>${safe(d.toLocaleString())}</p><table><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Amt</th></tr>${rows}</table><div class="t">Total: ${money(o.total)}</div><p>${o.paymentStatus==="Paid"?"Paid ("+safe(o.paymentMethod)+")":"Payment pending"}</p><p>Thank you! Visit again</p><script>window.onload=function(){window.print();}<\/script></body></html>`;
+ const w=window.open("","_blank");
+ if(!w)return msg("Allow pop-ups to print the bill");
+ w.document.write(html);w.document.close();
+};
+
+/* ---------- MENU MANAGEMENT ---------- */
+window.addDish=async function(){
+ const name=$("dishName").value.trim();
+ const price=Number($("dishPrice").value);
+ const image=$("dishImage").value.trim();
+ if(!name||!(price>0))return msg("Enter valid dish name and price");
+ try{
+  await addDoc(menuRef,{name,price,image,available:true});
+  $("dishName").value="";$("dishPrice").value="";$("dishImage").value="";
+  msg("Dish added");
+ }catch(e){msg("Error: "+e.message);}
+};
+
+window.removeDish=async function(id){
+ if(!confirm("Delete this dish?"))return;
+ try{await deleteDoc(doc(db,"menu",id));}catch(e){msg(e.message);}
+};
+
+window.toggleDish=async function(id,enable){
+ try{await updateDoc(doc(db,"menu",id),{available:enable});}catch(e){msg(e.message);}
+};
+
+/* ---------- KITCHEN / CASHIER ---------- */
+window.setStatus=async function(id,status){
+ try{await updateDoc(doc(db,"orders",id),{status});}catch(e){msg(e.message);}
+};
+
+window.payOrder=async function(id){
+ const method=$("pay-"+id)?.value;
+ if(!method)return msg("Select payment method");
+ try{
+  await updateDoc(doc(db,"orders",id),{
+   paymentStatus:"Paid",paymentMethod:method,paidAt:serverTimestamp()
+  });
+  msg("Payment recorded");
+ }catch(e){msg(e.message);}
+};
+
+function orderCard(o,id,mode){
+ const lr=o.lastRound||1;
+ const items=(o.items||[]).map(x=>{
+  const isNew=mode==="kitchen"&&lr>1&&(x.round||1)===lr&&o.status!=="Served";
+  return `<div${isNew?' style="color:#e8bd4d"':''}>${isNew?"🆕 <b>NEW</b> ":""}${safe(x.name)} × ${x.qty} — ${money(x.price*x.qty)}</div>`;
+ }).join("");
+ let actions="";
+ if(mode==="kitchen"){
+  actions=`<button onclick="setStatus('${id}','Preparing')">Preparing</button>
+  <button onclick="setStatus('${id}','Ready')">Ready</button>
+  <button onclick="setStatus('${id}','Served')">Served</button>`;
+ }
+ if(mode==="cashier"&&o.paymentStatus!=="Paid"){
+  actions=`<select id="pay-${id}">
+  <option value="">Payment method</option>
+  <option value="Cash">Cash</option>
+  <option value="GPay">GPay</option>
+  </select><button onclick="payOrder('${id}')">Confirm Payment</button>`;
+ }
+ if((mode==="cashier"||mode==="history")&&allowedScreens.includes("waiter")){
+  if(o.paymentStatus!=="Paid")actions+=`<button onclick="goEdit('${id}')">Reorder</button>`;
+ }
+ if(mode==="cashier"||mode==="history"){
+  actions+=`<button onclick="printBill('${id}')">Print Bill</button>`;
+ }
+ return `<div class="order">
+ <h3>Order #${safe(o.orderNumber)}</h3>
+ ${o.table?"<b>Table:</b> "+safe(o.table):""}
+ <p><b>Status:</b> ${safe(o.status||"Pending")}</p>
+ ${items}
+ <h3>${money(o.total)}</h3>
+ <small>Payment: ${safe(o.paymentStatus||"Unpaid")}${o.paymentMethod?" ("+safe(o.paymentMethod)+")":""}</small>
+ ${actions}
+ </div>`;
+}
+
+function renderOpenOrders(){
+ const el=$("openOrders");
+ if(!el)return;
+ const count=o=>(o.items||[]).reduce((s,x)=>s+x.qty,0);
+ el.innerHTML=orders.filter(o=>o.paymentStatus!=="Paid").slice().reverse()
+ .map(o=>`<div class="order"><b>Order #${safe(o.orderNumber)}</b> — ${count(o)} items — ${money(o.total)}<br><small>${safe(o.status||"Pending")}</small><br>
+ <button onclick="editOrder('${o.id}')">Reorder</button></div>`).join("")||"No open orders";
+}
+
+function renderAll(){
+ /* keep chosen payment methods across re-renders */
+ const keep={};
+ document.querySelectorAll('select[id^="pay-"]').forEach(s=>{if(s.value)keep[s.id]=s.value;});
+
+ renderMenu();
+ renderCart();
+
+ renderOpenOrders();
+
+ $("kitchenOrders").innerHTML=
+  orders.filter(o=>o.status!=="Served").slice().reverse()
+  .map(o=>orderCard(o,o.id,"kitchen")).join("")||"No active orders";
+
+ $("cashierOrders").innerHTML=
+  orders.filter(o=>o.paymentStatus!=="Paid")
+  .map(o=>orderCard(o,o.id,"cashier")).join("")||"No unpaid orders";
+
+ $("history").innerHTML=
+  orders.map(o=>orderCard(o,o.id,"history")).join("")||"No order history";
+
+ Object.entries(keep).forEach(([id,v])=>{const s=$(id);if(s)s.value=v;});
+}
+</script>
+</body>
+</html>
