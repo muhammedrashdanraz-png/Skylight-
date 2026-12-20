@@ -173,7 +173,8 @@ onAuthStateChanged(auth,async user=>{
   return;
  }
  try{
-  const snap=await getDoc(doc(db,"users",user.uid));
+  let snap=await getDoc(doc(db,"users",user.uid));
+  if(!snap.exists())snap=await getDoc(doc(db,"users",String(user.email||"").toLowerCase()));
   const role=snap.exists()?String(snap.data().role||"").trim().toLowerCase():null;
   if(!ROLE_SCREENS[role]){
    $("loginMsg").textContent="No role assigned to this account yet. Send this code to the owner: "+user.uid;
